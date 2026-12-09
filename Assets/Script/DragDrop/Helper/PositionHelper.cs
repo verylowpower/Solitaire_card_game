@@ -1,4 +1,5 @@
 using UnityEngine;
+using Zones;
 
 namespace DragDrop.Helper
 {
@@ -14,24 +15,33 @@ namespace DragDrop.Helper
             return positions;
         }
 
-        public static Vector3 CalculateOffset(Vector3 worldPos, Camera camera)
+        public static int[] RecordSiblingIndexes(Transform[] cards)
         {
-            Vector3 mouseWorldPos = camera.ScreenToWorldPoint(Input.mousePosition);
-            return new Vector3(worldPos.x - mouseWorldPos.x, worldPos.y - mouseWorldPos.y, 0); // giữ nguyên z = 0
+            int[] indexes = new int[cards.Length];
+            for (int i = 0; i < cards.Length; i++)
+            {
+                indexes[i] = cards[i].GetSiblingIndex();
+            }
+            return indexes;
+        }
+
+        public static Vector3 CalculateOffset(Vector3 cardWorldPos, Vector3 pointerWorldPos)
+        {
+            return new Vector3(cardWorldPos.x - pointerWorldPos.x, cardWorldPos.y - pointerWorldPos.y, 0f);
         }
 
         public static void MoveStack(Transform[] stack, Vector3 basePosition)
         {
-            float baseZ = stack[0].position.z; // giữ nguyên Z
+            if (stack == null || stack.Length == 0) return;
+            float baseZ = stack[0].position.z;
             for (int i = 0; i < stack.Length; i++)
             {
                 stack[i].position = new Vector3(
                     basePosition.x,
-                    basePosition.y - i * 0.2f,
+                    basePosition.y - i * DropZoneHelper.TableauCardSpacingY,
                     baseZ
                 );
             }
         }
-
     }
 }

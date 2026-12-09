@@ -1,9 +1,9 @@
-using UnityEngine;
+using System;
 using System.Collections.Generic;
+using UnityEngine;
 using Core;
-using Undo;
-using Managers;
-using Rules;
+using Zones;
+using UI;
 
 namespace Managers
 {
@@ -20,13 +20,19 @@ namespace Managers
         public Transform stockPilePosition;
         public Transform wastePilePosition;
 
-        private Stack<Card> stockPile = new();
-        private Stack<Card> wastePile = new();
-        private List<Card> deck = new();
+        private readonly Stack<Card> stockPile = new();
+        private readonly List<Card> deck = new();
+
+        public int StockCount => stockPile.Count;
+        public int WasteCount => wastePilePosition != null ? wastePilePosition.childCount : 0;
+
+        public event Action OnGameReset;
+        public event Action OnMoveMade;
 
         void Awake()
         {
             instance = this;
+            EnsureResponsiveComponents();
 
             DeckCreate();
             DeckSuffle();
@@ -34,14 +40,28 @@ namespace Managers
             SetupStockPile();
         }
 
+        private void EnsureResponsiveComponents()
+        {
+            if (UnityEngine.Object.FindAnyObjectByType<ResponsiveLayoutManager>() == null)
+            {
+                gameObject.AddComponent<ResponsiveLayoutManager>();
+            }
+
+            if (UnityEngine.Object.FindAnyObjectByType<GameHUD>() == null)
+            {
+                gameObject.AddComponent<GameHUD>();
+            }
+        }
+
         void DeckCreate()
         {
-            foreach (Card.Suit suit in System.Enum.GetValues(typeof(Card.Suit)))
+            foreach (Card.Suit suit in Enum.GetValues(typeof(Card.Suit)))
             {
                 for (int val = 1; val <= 13; val++)
                 {
                     GameObject cardObj = Instantiate(cardPrefabs, transform);
                     Card card = cardObj.GetComponent<Card>();
+                    cardObj.name = $"{suit}_{(Card.CardValue)val}";
 
                     card.SetSuitAndValue(suit, (Card.CardValue)val);
                     int index = (int)suit * 13 + val - 1;
@@ -55,20 +75,17 @@ namespace Managers
 
         void DeckSuffle()
         {
-            for (int i = 0; i < deck.Count - 1; i++)
+            for (int i = deck.Count - 1; i > 0; i--)
             {
-                int randIndex = Random.Range(0, deck.Count);
+                int randIndex = UnityEngine.Random.Range(0, i + 1);
                 (deck[i], deck[randIndex]) = (deck[randIndex], deck[i]);
             }
 
             for (int i = 0; i < deck.Count; i++)
             {
-                deck[i].GetComponent<SpriteRenderer>().sortingOrder = i;
                 deck[i].transform.SetSiblingIndex(i);
                 deck[i].IsTopCard = false;
             }
-
-            deck[^1].IsTopCard = true;
         }
 
         void DealToTableau()
@@ -80,17 +97,12 @@ namespace Managers
                 for (int row = 0; row <= col; row++)
                 {
                     Card card = deck[deckIndex++];
-                    card.transform.SetParent(tableauPiles[col]);
-                    card.transform.localPosition = new Vector3(0, -row * 0.2f, 0);
-
-                    var sr = card.GetComponent<SpriteRenderer>();
-                    sr.sortingOrder = row;
-
+                    card.transform.SetParent(tableauPiles[col], false);
                     bool isLastCard = row == col;
                     card.SetFaceUp(isLastCard);
-                    card.IsTopCard = isLastCard;
-                    card.GetComponent<Collider2D>().enabled = isLastCard;
                 }
+
+                DropZoneHelper.RefreshPile(tableauPiles[col], "Tableau");
             }
 
             deck.RemoveRange(0, 28);
@@ -100,107 +112,114 @@ namespace Managers
         {
             foreach (Card card in deck)
             {
-                card.transform.SetParent(stockPilePosition);
-                card.transform.localPosition = Vector3.zero;
+                card.transform.SetParent(stockPilePosition, false);
                 card.SetFaceUp(false);
-                card.IsTopCard = false;
-                card.GetComponent<Collider2D>().enabled = false;
+                card.WasMovedFromWaste = false;
                 stockPile.Push(card);
             }
 
+            DropZoneHelper.RefreshPile(stockPilePosition, "Stock");
             deck.Clear();
         }
 
         public void OnStockPileClicked()
         {
+            if (AutoMoveToFoundation.IsBusy || GameHUD.IsModalOpen) return;
+
             if (stockPile.Count > 0)
             {
                 Card card = stockPile.Pop();
-                UndoManager.Instance.RecordFlipStock(card);
+                UndoManager.Instance?.RecordFlipStock(card);
 
-                card.transform.SetParent(wastePilePosition);
-                card.transform.localPosition = Vector3.zero;
+                card.transform.SetParent(wastePilePosition, false);
                 card.SetFaceUp(true);
-                card.IsTopCard = true;
-                card.GetComponent<Collider2D>().enabled = true;
+                card.transform.SetAsLastSibling();
 
-                int highestOrder = -1;
-                foreach (Transform child in wastePilePosition)
-                {
-                    if (child.TryGetComponent(out SpriteRenderer sr))
-                        highestOrder = Mathf.Max(highestOrder, sr.sortingOrder);
-                }
-
-                card.GetComponent<SpriteRenderer>().sortingOrder = highestOrder + 1;
-                card.transform.SetSiblingIndex(wastePilePosition.childCount - 1);
-                wastePile.Push(card);
+                DropZoneHelper.RefreshPile(wastePilePosition, "Waste");
+                NotifyMoveMade();
             }
-            else
+            else if (wastePilePosition != null && wastePilePosition.childCount > 0)
             {
-                Stack<Card> temp = new();
-                for (int i = wastePilePosition.childCount - 1; i >= 0; i--)
+                var recycledCards = new List<Card>(wastePilePosition.childCount);
+                for (int i = 0; i < wastePilePosition.childCount; i++)
                 {
-                    Transform child = wastePilePosition.GetChild(i);
-                    if (child.parent != wastePilePosition) continue;
-                    if (child.TryGetComponent(out Card card))
+                    if (wastePilePosition.GetChild(i).TryGetComponent<Card>(out var wc))
                     {
-                        card.transform.SetParent(stockPilePosition);
-                        card.transform.localPosition = Vector3.zero;
-                        card.SetFaceUp(false);
-                        card.IsTopCard = false;
-                        card.GetComponent<Collider2D>().enabled = false;
-                        card.GetComponent<SpriteRenderer>().sortingOrder = 0;
-                        card.transform.SetSiblingIndex(0);
-                        card.WasMovedFromWaste = false;
-
-                        temp.Push(card);
+                        recycledCards.Add(wc);
                     }
                 }
 
-                while (temp.Count > 0)
-                    stockPile.Push(temp.Pop());
+                if (recycledCards.Count == 0) return;
+
+                UndoManager.Instance?.RecordRecycleStock(recycledCards);
+
+                for (int i = recycledCards.Count - 1; i >= 0; i--)
+                {
+                    Card card = recycledCards[i];
+                    card.transform.SetParent(stockPilePosition, false);
+                    card.SetFaceUp(false);
+                    card.WasMovedFromWaste = false;
+                    card.transform.SetAsLastSibling();
+                    stockPile.Push(card);
+                }
+
+                DropZoneHelper.RefreshPile(stockPilePosition, "Stock");
+                NotifyMoveMade();
             }
         }
 
         public void ResetGame()
         {
-            foreach (Transform tableau in tableauPiles)
-            {
-                for (int i = tableau.childCount - 1; i >= 0; i--)
-                {
-                    Destroy(tableau.GetChild(i).gameObject);
-                }
-            }
+            AutoMoveToFoundation autoMove = UnityEngine.Object.FindAnyObjectByType<AutoMoveToFoundation>();
+            autoMove?.CancelAutoComplete();
+            UnityEngine.Object.FindAnyObjectByType<HintButton>()?.ClearHighlights();
 
-            foreach (Transform foundation in foundationPiles)
-            {
-                for (int i = foundation.childCount - 1; i >= 0; i--)
-                {
-                    Destroy(foundation.GetChild(i).gameObject);
-                }
-            }
-
-            foreach (Transform child in stockPilePosition)
-            {
-                Destroy(child.gameObject);
-            }
-            foreach (Transform child in wastePilePosition)
-            {
-                Destroy(child.gameObject);
-            }
+            DestroyCardsUnder(tableauPiles);
+            DestroyCardsUnder(foundationPiles);
+            DestroyChildren(stockPilePosition);
+            DestroyChildren(wastePilePosition);
+            DestroyChildren(transform);
 
             deck.Clear();
             stockPile.Clear();
-            wastePile.Clear();
-
             UndoManager.Instance?._undoStack.Clear();
 
             DeckCreate();
             DeckSuffle();
             DealToTableau();
             SetupStockPile();
+
+            OnGameReset?.Invoke();
+        }
+
+        private static void DestroyCardsUnder(Transform[] piles)
+        {
+            if (piles == null) return;
+            foreach (Transform pile in piles)
+            {
+                DestroyChildren(pile);
+            }
+        }
+
+        private static void DestroyChildren(Transform parent)
+        {
+            if (parent == null) return;
+            for (int i = parent.childCount - 1; i >= 0; i--)
+            {
+                Transform child = parent.GetChild(i);
+                if (child.TryGetComponent<Card>(out _))
+                {
+                    Destroy(child.gameObject);
+                }
+            }
+        }
+
+        public void NotifyMoveMade()
+        {
+            OnMoveMade?.Invoke();
         }
 
         public void PushBackToStock(Card card) => stockPile.Push(card);
+        public void ClearStockStack() => stockPile.Clear();
     }
 }

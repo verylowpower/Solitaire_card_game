@@ -1,5 +1,6 @@
 using UnityEngine;
 using Core;
+using Zones;
 
 namespace DragDrop.Helper
 {
@@ -7,27 +8,40 @@ namespace DragDrop.Helper
     {
         public static Transform[] GetDraggedStack(Transform cardTransform, Transform parent, Card card)
         {
-            if (parent == null) return null;
+            if (cardTransform == null || parent == null || card == null || !card.IsFaceUp) return null;
 
-            if (parent.name.Contains("Waste"))
+            string pileType = DropZoneHelper.GetPileType(parent);
+            if (pileType == "Waste" || pileType == "Foundation")
             {
-                if (cardTransform.GetSiblingIndex() != parent.childCount - 1)
+                Card topCard = DropZoneHelper.GetTopCard(parent);
+                if (topCard == null || topCard.transform != cardTransform)
                 {
-                    Debug.Log("Không thể kéo lá này từ waste (không phải lá trên cùng)");
                     return null;
                 }
 
-                card.WasMovedFromWaste = true;
-                return new Transform[] { cardTransform };
+                card.WasMovedFromWaste = (pileType == "Waste");
+                return new[] { cardTransform };
+            }
+
+            if (pileType == "Stock")
+            {
+                return null;
             }
 
             int index = cardTransform.GetSiblingIndex();
             int count = parent.childCount;
-            Transform[] stack = new Transform[count - index];
-            for (int i = 0; i < stack.Length; i++)
-                stack[i] = parent.GetChild(index + i);
+            var stackList = new System.Collections.Generic.List<Transform>(count - index);
 
-            return stack;
+            for (int i = index; i < count; i++)
+            {
+                Transform child = parent.GetChild(i);
+                if (!child.TryGetComponent<Card>(out var childCard)) continue;
+                if (!childCard.IsFaceUp) return null;
+                childCard.WasMovedFromWaste = false;
+                stackList.Add(child);
+            }
+
+            return stackList.Count > 0 ? stackList.ToArray() : null;
         }
     }
 }

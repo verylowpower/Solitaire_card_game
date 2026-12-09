@@ -1,6 +1,5 @@
 ﻿using UnityEngine;
 using UnityEngine.UI;
-using Undo;
 using Managers;
 
 namespace UI
@@ -13,7 +12,10 @@ namespace UI
         private void Awake()
         {
             button = GetComponent<Button>();
-            button.onClick.AddListener(OnUndoClicked);
+            if (button.onClick.GetPersistentEventCount() == 0)
+            {
+                button.onClick.AddListener(OnUndoClicked);
+            }
         }
 
         public void OnUndoClicked()

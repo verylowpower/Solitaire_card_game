@@ -1,13 +1,10 @@
 using UnityEngine;
-using Managers;
 
 namespace UI
 {
     public class StockPileClick : MonoBehaviour
     {
-        private void OnMouseDown()
-        {
-            DeckManager.instance.OnStockPileClicked();
-        }
+        // Stock pile taps/clicks are handled through PointerInputHelper in CardDrag
+        // so touch + mouse never double-fire or click through UI overlays.
     }
 }

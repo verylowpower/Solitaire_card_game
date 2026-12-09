@@ -10,8 +10,6 @@ namespace Hint
         public static HintManager instance;
         private IHintProvider hintProvider;
 
-        void Awake() => instance = this;
-
         public HintManager(IHintProvider provider)
         {
             hintProvider = provider;

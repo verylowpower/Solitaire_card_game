@@ -1,9 +1,9 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using Core;
 using DragDrop.Helper;
-using Managers;
 using Zones;
 
 namespace Managers
@@ -12,6 +12,44 @@ namespace Managers
     {
         [SerializeField] private List<Transform> tableauZones;
         [SerializeField] private List<Transform> foundationZones;
+
+        public static bool IsBusy { get; private set; }
+        public event Action OnGameWon;
+
+        private Coroutine autoCompleteRoutine;
+        private bool hasWonCurrentGame;
+
+        private void OnEnable()
+        {
+            if (DeckManager.instance != null)
+            {
+                DeckManager.instance.OnGameReset += HandleGameReset;
+            }
+        }
+
+        private void Start()
+        {
+            if (DeckManager.instance != null)
+            {
+                DeckManager.instance.OnGameReset -= HandleGameReset;
+                DeckManager.instance.OnGameReset += HandleGameReset;
+            }
+        }
+
+        private void OnDisable()
+        {
+            if (DeckManager.instance != null)
+            {
+                DeckManager.instance.OnGameReset -= HandleGameReset;
+            }
+            IsBusy = false;
+        }
+
+        private void HandleGameReset()
+        {
+            hasWonCurrentGame = false;
+            CancelAutoComplete();
+        }
 
         private void Update()
         {
@@ -23,38 +61,111 @@ namespace Managers
 
         public void TryAutoComplete()
         {
-            Debug.Log("TryAutoComplete called");
-            if (!CanAutoComplete())
-            {
-                Debug.Log("Auto-complete conditions not met.");
-                return;
-            }
+            if (IsBusy || hasWonCurrentGame) return;
+            if (!CanAutoComplete()) return;
 
-            Debug.Log("Conditions met. Auto moving...");
-            MoveAllValidCardsToFoundation();
+            autoCompleteRoutine = StartCoroutine(AutoCompleteCoroutine());
         }
 
-        private bool CanAutoComplete()
+        public void CancelAutoComplete()
         {
-            if (foundationZones == null || foundationZones.Count == 0)
+            if (autoCompleteRoutine != null)
             {
-                Debug.LogWarning("Foundations not assigned in inspector.");
-                return false;
+                StopCoroutine(autoCompleteRoutine);
+                autoCompleteRoutine = null;
             }
+            IsBusy = false;
+        }
 
-            Card[] allCards = GameObject.FindObjectsByType<Card>(FindObjectsSortMode.None);
-            List<Card> remaining = new List<Card>();
-            foreach (Card c in allCards)
+        public void CheckWinCondition()
+        {
+            if (hasWonCurrentGame) return;
+            Transform[] foundations = GetFoundationPiles();
+            if (foundations == null || foundations.Length == 0) return;
+
+            int total = 0;
+            for (int i = 0; i < foundations.Length; i++)
             {
-                if (IsInAnyFoundation(c.transform)) continue;
-
-                if (!c.IsFaceUp)
+                if (foundations[i] == null) continue;
+                for (int c = 0; c < foundations[i].childCount; c++)
                 {
-                    Debug.Log("Cannot auto-complete: found face-down card outside foundation: " + c.name);
-                    return false;
+                    if (foundations[i].GetChild(c).TryGetComponent<Card>(out _))
+                        total++;
                 }
-                remaining.Add(c);
             }
+
+            if (total >= 52)
+            {
+                hasWonCurrentGame = true;
+                OnGameWon?.Invoke();
+            }
+        }
+
+        public bool CanAutoComplete()
+        {
+            Transform[] foundations = GetFoundationPiles();
+            Transform[] tableaus = GetTableauPiles();
+            if (foundations == null || foundations.Length == 0 || tableaus == null) return false;
+            if (DeckManager.instance == null) return false;
+
+            // Only auto-complete when Stock is empty and no face-down cards remain in Tableau
+            if (DeckManager.instance.StockCount > 0) return false;
+
+            for (int i = 0; i < tableaus.Length; i++)
+            {
+                Transform col = tableaus[i];
+                if (col == null) continue;
+                for (int c = 0; c < col.childCount; c++)
+                {
+                    if (col.GetChild(c).TryGetComponent<Card>(out var card) && !card.IsFaceUp)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            // Simulate virtual foundation state to confirm remaining cards can finish cleanly
+            int[] suitMax = new int[4];
+            int inFoundations = 0;
+            for (int f = 0; f < foundations.Length; f++)
+            {
+                Card top = DropZoneHelper.GetTopCard(foundations[f]);
+                if (top != null)
+                {
+                    suitMax[(int)top.CardSuit] = Mathf.Max(suitMax[(int)top.CardSuit], (int)top.Value);
+                }
+                for (int c = 0; c < foundations[f].childCount; c++)
+                {
+                    if (foundations[f].GetChild(c).TryGetComponent<Card>(out _))
+                        inFoundations++;
+                }
+            }
+
+            if (inFoundations >= 52) return false;
+
+            var remaining = new List<Card>();
+            for (int i = 0; i < tableaus.Length; i++)
+            {
+                Transform col = tableaus[i];
+                if (col == null) continue;
+                for (int c = 0; c < col.childCount; c++)
+                {
+                    if (col.GetChild(c).TryGetComponent<Card>(out var card))
+                        remaining.Add(card);
+                }
+            }
+
+            Transform waste = DeckManager.instance.wastePilePosition;
+            if (waste != null)
+            {
+                for (int c = 0; c < waste.childCount; c++)
+                {
+                    if (waste.GetChild(c).TryGetComponent<Card>(out var card))
+                        remaining.Add(card);
+                }
+            }
+
+            if (remaining.Count == 0) return false;
 
             bool movedAny;
             do
@@ -63,16 +174,12 @@ namespace Managers
                 for (int i = remaining.Count - 1; i >= 0; i--)
                 {
                     Card card = remaining[i];
-                    for (int f = 0; f < foundationZones.Count; f++)
+                    int s = (int)card.CardSuit;
+                    if ((int)card.Value == suitMax[s] + 1)
                     {
-                        Transform foundation = foundationZones[f];
-                        Card top = DropZoneHelper.GetTopCard(foundation);
-                        if (RuleManager.instance.IsValidFoundationDrop(card, top))
-                        {
-                            remaining.RemoveAt(i);
-                            movedAny = true;
-                            break;
-                        }
+                        suitMax[s] = (int)card.Value;
+                        remaining.RemoveAt(i);
+                        movedAny = true;
                     }
                 }
             } while (movedAny);
@@ -80,55 +187,114 @@ namespace Managers
             return remaining.Count == 0;
         }
 
-        private bool IsInAnyFoundation(Transform t)
+        private IEnumerator AutoCompleteCoroutine()
         {
-            if (foundationZones == null) return false;
-            foreach (Transform f in foundationZones)
+            IsBusy = true;
+            Transform[] foundations = GetFoundationPiles();
+            Transform[] tableaus = GetTableauPiles();
+            Transform waste = DeckManager.instance != null ? DeckManager.instance.wastePilePosition : null;
+
+            int safety = 60;
+            while (safety-- > 0)
             {
-                if (t.IsChildOf(f)) return true;
+                Card bestCard = null;
+                Transform bestFoundation = null;
+                Transform sourcePile = null;
+
+                // Pick lowest-value movable top card from Tableau or Waste
+                if (waste != null)
+                {
+                    Card wasteTop = DropZoneHelper.GetTopCard(waste);
+                    TryConsiderCard(wasteTop, waste, foundations, ref bestCard, ref bestFoundation, ref sourcePile);
+                }
+
+                if (tableaus != null)
+                {
+                    for (int i = 0; i < tableaus.Length; i++)
+                    {
+                        Card top = DropZoneHelper.GetTopCard(tableaus[i]);
+                        TryConsiderCard(top, tableaus[i], foundations, ref bestCard, ref bestFoundation, ref sourcePile);
+                    }
+                }
+
+                if (bestCard == null || bestFoundation == null) break;
+
+                Vector3 startPos = bestCard.transform.position;
+                Vector3 targetPos = bestFoundation.position;
+                SortingOrderHelper.ApplySortingOrder(bestCard.transform, 600);
+
+                float elapsed = 0f;
+                const float duration = 0.06f;
+                while (elapsed < duration)
+                {
+                    elapsed += Time.deltaTime;
+                    if (bestCard == null) break;
+                    bestCard.transform.position = Vector3.Lerp(startPos, targetPos, Mathf.Clamp01(elapsed / duration));
+                    yield return null;
+                }
+
+                if (bestCard != null)
+                {
+                    DropZoneHelper.Drop(new[] { bestCard.transform }, bestFoundation, "Foundation");
+                    if (sourcePile != null)
+                    {
+                        DropZoneHelper.RefreshPile(sourcePile, DropZoneHelper.GetPileType(sourcePile));
+                    }
+                    DeckManager.instance?.NotifyMoveMade();
+                }
+
+                yield return new WaitForSeconds(0.015f);
             }
-            return false;
+
+            IsBusy = false;
+            autoCompleteRoutine = null;
+            CheckWinCondition();
         }
 
-        private void MoveAllValidCardsToFoundation()
+        private static void TryConsiderCard(
+            Card candidate,
+            Transform candidateSource,
+            Transform[] foundations,
+            ref Card bestCard,
+            ref Transform bestFoundation,
+            ref Transform bestSource)
         {
-            if (foundationZones == null || foundationZones.Count == 0)
-            {
-                Debug.LogWarning("Foundations not assigned in inspector.");
-                return;
-            }
+            if (candidate == null || !candidate.IsFaceUp || RuleManager.instance == null) return;
+            if (bestCard != null && (int)candidate.Value >= (int)bestCard.Value) return;
 
-            bool moved;
-            do
+            for (int f = 0; f < foundations.Length; f++)
             {
-                moved = false;
-                Card[] allCards = GameObject.FindObjectsByType<Card>(FindObjectsSortMode.None);
-                foreach (Card card in allCards)
+                Transform foundation = foundations[f];
+                if (foundation == null) continue;
+                Card top = DropZoneHelper.GetTopCard(foundation);
+                if (RuleManager.instance.IsValidFoundationDrop(candidate, top))
                 {
-                    if (!card.IsFaceUp) continue;
-                    if (IsInAnyFoundation(card.transform)) continue;
-
-                    foreach (Transform foundation in foundationZones)
-                    {
-                        Card topCard = DropZoneHelper.GetTopCard(foundation);
-                        if (RuleManager.instance.IsValidFoundationDrop(card, topCard))
-                        {
-                            Debug.Log("Moving " + card.name + " to " + foundation.name);
-
-                            card.transform.SetParent(foundation);
-                            card.transform.localPosition = Vector3.zero;
-                            card.GetComponent<Collider2D>().enabled = false;
-
-                            SortingOrderHelper.ApplySortingOrder(card.transform, foundation.childCount - 1);
-
-                            moved = true;
-                            break;
-                        }
-                    }
-
-                    if (moved) break;
+                    bestCard = candidate;
+                    bestFoundation = foundation;
+                    bestSource = candidateSource;
+                    return;
                 }
-            } while (moved);
+            }
+        }
+
+        private Transform[] GetFoundationPiles()
+        {
+            if (DeckManager.instance != null && DeckManager.instance.foundationPiles != null &&
+                DeckManager.instance.foundationPiles.Length > 0)
+            {
+                return DeckManager.instance.foundationPiles;
+            }
+            return foundationZones != null ? foundationZones.ToArray() : null;
+        }
+
+        private Transform[] GetTableauPiles()
+        {
+            if (DeckManager.instance != null && DeckManager.instance.tableauPiles != null &&
+                DeckManager.instance.tableauPiles.Length > 0)
+            {
+                return DeckManager.instance.tableauPiles;
+            }
+            return tableauZones != null ? tableauZones.ToArray() : null;
         }
     }
 }

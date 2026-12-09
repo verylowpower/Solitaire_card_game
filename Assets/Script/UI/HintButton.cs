@@ -3,6 +3,8 @@ using UnityEngine;
 using UnityEngine.UI;
 using Core;
 using Hint;
+using Managers;
+using Zones;
 
 namespace UI
 {
@@ -11,62 +13,139 @@ namespace UI
     {
         private Button hintButton;
         private HintManager hintManager;
+        private readonly List<GameObject> activeHighlights = new();
 
-        [SerializeField] private GameObject cardHighlightPrefab;  // Highlight cho card
-        [SerializeField] private GameObject zoneHighlightPrefab;  // Highlight cho zone
+        [SerializeField] private GameObject cardHighlightPrefab;
+        [SerializeField] private GameObject zoneHighlightPrefab;
 
         private void Awake()
         {
             hintButton = GetComponent<Button>();
             hintManager = new HintManager(new DropZoneHintProvider());
-            hintButton.onClick.AddListener(OnHintClicked);
+            if (hintButton.onClick.GetPersistentEventCount() == 0)
+            {
+                hintButton.onClick.AddListener(OnHintClicked);
+            }
         }
 
-        private void OnHintClicked()
+        public void OnHintClicked()
         {
-            List<Transform> allDropZones = GetAllDropZones();
-            Card[] allCards = GameObject.FindObjectsByType<Card>(FindObjectsSortMode.None);
+            if (AutoMoveToFoundation.IsBusy || GameHUD.IsModalOpen || DeckManager.instance == null) return;
 
-            foreach (Card card in allCards)
+            ClearHighlights();
+
+            List<Transform> foundationZones = GetFoundationZones();
+            List<Transform> tableauZones = GetTableauZones();
+
+            // 1. Check Waste top card -> Foundation, then Tableau top cards -> Foundation
+            Card wasteTop = DropZoneHelper.GetTopCard(DeckManager.instance.wastePilePosition);
+            if (wasteTop != null && TryShowHintForCard(wasteTop, foundationZones)) return;
+
+            foreach (Transform col in tableauZones)
             {
-                if (!card.IsFaceUp || !card.IsTopCard) continue;
-                
-                Transform hintZone = hintManager.GetHint(card, allDropZones);
-                if (hintZone != null)
-                {
-                    Debug.Log("Hint: Move " + card.name + " to " + hintZone.name);
-
-                    // Highlight cả card lẫn zone
-                    ShowCardHighlight(card.transform);
-                    ShowZoneHighlight(hintZone);
-
-                    return; // chỉ highlight 1 nước đi
-                }
+                Card top = DropZoneHelper.GetTopCard(col);
+                if (top != null && top.IsFaceUp && TryShowHintForCard(top, foundationZones)) return;
             }
 
-            Debug.Log("No valid hint found.");
+            // 2. Check Tableau stack roots (deepest face-up card in each column) -> Tableau
+            foreach (Transform col in tableauZones)
+            {
+                Card rootFaceUp = GetDeepestFaceUpCard(col);
+                if (rootFaceUp != null && TryShowHintForCard(rootFaceUp, tableauZones)) return;
+            }
+
+            // 3. Check Waste top card -> Tableau
+            if (wasteTop != null && TryShowHintForCard(wasteTop, tableauZones)) return;
+
+            // 4. Fallback: suggest drawing or recycling from Stock
+            if (DeckManager.instance.StockCount > 0 || DeckManager.instance.WasteCount > 0)
+            {
+                if (DeckManager.instance.stockPilePosition != null)
+                {
+                    SpawnHighlight(cardHighlightPrefab, DeckManager.instance.stockPilePosition.position);
+                }
+            }
         }
 
-        private List<Transform> GetAllDropZones()
+        private bool TryShowHintForCard(Card card, List<Transform> targetZones)
         {
-            List<Transform> zones = new List<Transform>();
-            foreach (var obj in GameObject.FindGameObjectsWithTag("Tableau"))
-                zones.Add(obj.transform);
-            foreach (var obj in GameObject.FindGameObjectsWithTag("Foundation"))
-                zones.Add(obj.transform);
+            Transform hintZone = hintManager.GetHint(card, targetZones);
+            if (hintZone == null) return false;
+
+            SpawnHighlight(cardHighlightPrefab, card.transform.position);
+
+            Vector3 zonePos = hintZone.position;
+            if (DropZoneHelper.GetPileType(hintZone) == "Tableau")
+            {
+                Card targetTop = DropZoneHelper.GetTopCard(hintZone);
+                if (targetTop != null) zonePos = targetTop.transform.position;
+            }
+
+            SpawnHighlight(zoneHighlightPrefab, zonePos);
+            return true;
+        }
+
+        private static Card GetDeepestFaceUpCard(Transform column)
+        {
+            if (column == null) return null;
+            for (int i = 0; i < column.childCount; i++)
+            {
+                if (column.GetChild(i).TryGetComponent<Card>(out var card) && card.IsFaceUp)
+                {
+                    return card;
+                }
+            }
+            return null;
+        }
+
+        private static List<Transform> GetFoundationZones()
+        {
+            var zones = new List<Transform>();
+            if (DeckManager.instance != null && DeckManager.instance.foundationPiles != null)
+            {
+                foreach (Transform t in DeckManager.instance.foundationPiles)
+                {
+                    if (t != null) zones.Add(t);
+                }
+            }
             return zones;
         }
 
-        private void ShowCardHighlight(Transform cardTransform)
+        private static List<Transform> GetTableauZones()
         {
-            if (cardHighlightPrefab != null)
-                Instantiate(cardHighlightPrefab, cardTransform.position, Quaternion.identity, cardTransform);
+            var zones = new List<Transform>();
+            if (DeckManager.instance != null && DeckManager.instance.tableauPiles != null)
+            {
+                foreach (Transform t in DeckManager.instance.tableauPiles)
+                {
+                    if (t != null) zones.Add(t);
+                }
+            }
+            return zones;
         }
 
-        private void ShowZoneHighlight(Transform zoneTransform)
+        private void SpawnHighlight(GameObject prefab, Vector3 worldPos)
         {
-            if (zoneHighlightPrefab != null)
-                Instantiate(zoneHighlightPrefab, zoneTransform.position, Quaternion.identity, zoneTransform);
+            if (prefab == null) return;
+            GameObject instance = Instantiate(prefab, new Vector3(worldPos.x, worldPos.y, 0f), Quaternion.identity);
+            instance.transform.localScale = new Vector3(0.84f, 1.36f, 1f);
+            if (instance.TryGetComponent<SpriteRenderer>(out var sr))
+            {
+                sr.sortingOrder = 400;
+            }
+            activeHighlights.Add(instance);
+        }
+
+        public void ClearHighlights()
+        {
+            for (int i = 0; i < activeHighlights.Count; i++)
+            {
+                if (activeHighlights[i] != null)
+                {
+                    Destroy(activeHighlights[i]);
+                }
+            }
+            activeHighlights.Clear();
         }
     }
 }

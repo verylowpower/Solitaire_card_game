@@ -8,7 +8,7 @@ namespace Zones
         public Transform columnParent;
 
         [Tooltip("Khoảng cách giữa lá bài cuối cùng và DropZone")]
-        public float spacing = -0.2f;
+        public float spacing = -DropZoneHelper.TableauCardSpacingY;
 
         [Tooltip("Khoảng dịch thêm nếu không có lá bài nào")]
         public float extraOffset = -0.3f;
@@ -26,7 +26,7 @@ namespace Zones
             else
             {
                 Transform lastCard = columnParent.GetChild(cardCount - 1);
-                Vector3 bottomPos = lastCard.position + new Vector3(0, spacing, 0);
+                Vector3 bottomPos = lastCard.position + new Vector3(0, -DropZoneHelper.TableauCardSpacingY, 0);
                 transform.position = bottomPos;
             }
         }

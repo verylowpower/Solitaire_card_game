@@ -12,12 +12,15 @@ namespace UI
         private void Awake()
         {
             button = GetComponent<Button>();
-            button.onClick.AddListener(OnResetClicked);
+            if (button.onClick.GetPersistentEventCount() == 0)
+            {
+                button.onClick.AddListener(OnResetClicked);
+            }
         }
 
-        private void OnResetClicked()
+        public void OnResetClicked()
         {
-            DeckManager.instance.ResetGame();
+            DeckManager.instance?.ResetGame();
         }
     }
 }
